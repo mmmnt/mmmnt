@@ -1,5 +1,13 @@
 # @mmmnt/harness
 
+## 0.17.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @mmmnt/core@0.17.0
+  - @mmmnt/derive@0.17.0
+
 ## 0.16.0
 
 ### Patch Changes
