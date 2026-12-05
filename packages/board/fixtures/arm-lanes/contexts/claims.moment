@@ -1,0 +1,54 @@
+// ADR-052: a branch moment with several arms, each a chain of entries, policies among them, and
+// commands with preconditions, so the BRANCH row has arms side by side and refusals below them.
+context "Claims" [Core]
+  aggregate "Claim"
+    identity claimId: UUID
+    command FileClaim
+      input claimId: UUID
+      emits ClaimFiled
+    command ApproveClaim
+      input claimId: UUID
+      precondition ClaimIsComplete: "Every required document is attached"
+      precondition WithinCoverPeriod: "The loss happened inside the cover period"
+      emits ClaimApproved
+    command PayClaim
+      input claimId: UUID
+      precondition PayeeIsVerified: "The payee's bank account is verified"
+      emits ClaimPaid
+    command RejectClaim
+      input claimId: UUID
+      emits ClaimRejected
+    command ReferClaim
+      input claimId: UUID
+      precondition AdjusterIsAvailable: "An adjuster is on the rota"
+      emits ClaimReferred
+    command CloseClaim
+      input claimId: UUID
+      emits ClaimClosed
+    event ClaimFiled
+      claimId: UUID
+    event ClaimApproved
+      claimId: UUID
+    event ClaimPaid
+      claimId: UUID
+    event ClaimRejected
+      claimId: UUID
+    event ClaimReferred
+      claimId: UUID
+    event ClaimClosed
+      claimId: UUID
+
+  policy AssessOnFiled
+    trigger ClaimFiled
+    action "Assess the claim when it is filed"
+    chains-to ApproveClaim
+
+  policy PayOnApproved
+    trigger ClaimApproved
+    action "Pay the claim once it is approved"
+    chains-to PayClaim
+
+  policy CloseTheClaimOnceTheRejectionLetterHasBeenAcknowledgedByTheClaimant
+    trigger ClaimRejected
+    action "Close a rejected claim"
+    chains-to CloseClaim

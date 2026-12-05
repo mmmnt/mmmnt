@@ -32,11 +32,33 @@ const COL = 320;
 const W = 259;
 const H = 169;
 const STACK = 189;
+/** The vertical gap between two stickies of a stack: STACK less the full sticky height. */
+const GAP_Y = STACK - H;
+/** The height of a compact sticky: a policy or a saga step whose text fits it (ADR-052 D3). */
+const COMPACT_H = 80;
+/** The text-fit estimate of a sticky W wide: characters per line and lines a compact sticky holds. */
+const LINE_CHARS = 34;
+const COMPACT_LINES = 3;
 const BANNER_Y = 100;
 const LABEL_Y = 170;
 const ROWS_Y = 290;
 
 type Entity = { kind: MomentEntry['nodeKind']; text: string };
+
+/** The kinds that draw compact: a policy, and a saga's reaction or orchestration step (ADR-052 D3). */
+const COMPACT_KINDS: ReadonlySet<MomentEntry['nodeKind']> = new Set(['policy', 'saga']);
+
+/** The lines a sticky W wide needs for a text: each written line wraps at LINE_CHARS. */
+export function stickyLines(text: string): number {
+  return text
+    .split('\n')
+    .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / LINE_CHARS)), 0);
+}
+
+/** The height of an entry's sticky: compact for a policy or saga step whose whole text fits, else full. */
+export function entryHeight(kind: MomentEntry['nodeKind'], text: string): number {
+  return COMPACT_KINDS.has(kind) && stickyLines(text) <= COMPACT_LINES ? COMPACT_H : H;
+}
 
 function definitionText(ctx: ContextDefinition | undefined, e: MomentEntry): string {
   const suffix = placementSuffix(e);
@@ -146,8 +168,9 @@ class Thread {
     const ctx = this.ctxOf(e);
     const text = definitionText(ctx, e);
     const context = contextNameOf(this.bc.ir, e.contextId);
+    const shown = terminal ? terminalText(text) : text;
     const item = this.own(
-      this.f.sticky(e.nodeKind, terminal ? terminalText(text) : text, x, y, W, H),
+      this.f.sticky(e.nodeKind, shown, x, y, W, entryHeight(e.nodeKind, shown)),
       e.nodeKind,
       e.nodeName,
       context,
@@ -183,6 +206,8 @@ interface Column {
   id: string;
   title: string;
   x: number;
+  /** Sub-columns: one per arm, at least one (ADR-052 D1). The column is span * COL wide. */
+  span: number;
   home: string | undefined;
   system: { e?: MomentEntry; note?: NoteRef }[];
   person: NoteRef[];
@@ -198,6 +223,7 @@ function refusalRefs(bc: BoardContext, entries: MomentEntry[], arm?: string): Re
 
 function columns(t: Thread): Column[] {
   const { bc, flow, nf } = t;
+  let x = X0;
   return flow.moments.map((m, i) => {
     const id = nf.moments[i]!.id;
     const ids = armIds(id, m.branches ?? []);
@@ -225,11 +251,15 @@ function columns(t: Thread): Column[] {
       seen.add(key);
       return true;
     });
+    const span = Math.max(1, arms.length);
+    const at = x;
+    x += span * COL;
     return {
       m,
       id,
       title: nf.moments[i]!.title,
-      x: X0 + i * COL,
+      x: at,
+      span,
       home: homeContext(bc, flow, m),
       system: [
         ...m.contextEntries.map((e) => ({ e })),
@@ -262,33 +292,44 @@ function drawStack(t: Thread, c: Column, y: number): number {
       );
     if (prev) t.f.connect(prev, item, { shape: 'straight' });
     prev = item;
-    cy += STACK;
+    cy += item.h + GAP_Y;
   });
   return cy;
 }
 
+/**
+ * The BRANCH row of a column (ADR-052): each arm in its own sub-column, its entries chained, the moment
+ * sticky joined to each arm's first entry; the refusals below the arms, wrapped across the sub-columns.
+ */
 function drawBranch(t: Thread, c: Column, momentSticky: BoardItem, y: number): number {
-  let cy = y;
-  for (const { arm, id } of c.arms) {
+  let bottom = y;
+  c.arms.forEach(({ arm, id }, k) => {
+    const x = c.x + k * COL;
     const label = t.own(
-      t.f.text(`${id} when ${arm.condition}`, c.x, cy, W, 14, true),
+      t.f.text(`${id} when ${arm.condition}`, x, y, W, 14, true),
       'branch',
       arm.condition,
       '',
       c.id,
       id,
     );
-    cy += label.h + 10;
+    let cy = y + label.h + 10;
+    let prev: BoardItem | undefined;
     for (const e of arm.entries) {
-      const item = t.entrySticky(e, c.x, cy, c.id, false, id);
-      t.f.connect(momentSticky, item, { dashed: true, shape: 'elbowed' });
-      cy += STACK;
+      const item = t.entrySticky(e, x, cy, c.id, false, id);
+      if (prev) t.f.connect(prev, item, { shape: 'straight' });
+      else t.f.connect(momentSticky, item, { dashed: true, shape: 'elbowed' });
+      prev = item;
+      cy += item.h + GAP_Y;
     }
-  }
-  for (const r of c.refusals) {
+    bottom = Math.max(bottom, cy);
+  });
+  c.refusals.forEach((r, j) => {
     const context = contextNameOf(t.bc.ir, r.e.contextId);
+    const x = c.x + (j % c.span) * COL;
+    const ry = bottom + Math.floor(j / c.span) * STACK;
     const item = t.own(
-      t.f.sticky('refusal', refusalText(r.pre, r.e.nodeName), c.x, cy, W, H),
+      t.f.sticky('refusal', refusalText(r.pre, r.e.nodeName), x, ry, W, H),
       'refusal',
       r.pre.name,
       context,
@@ -297,9 +338,8 @@ function drawBranch(t: Thread, c: Column, momentSticky: BoardItem, y: number): n
     );
     t.point(item, 'refusal', r.pre.name, t.ctxOf(r.e)?.name ?? '', c.id);
     t.f.connect(momentSticky, item, { dashed: true, shape: 'elbowed' });
-    cy += STACK;
-  }
-  return cy;
+  });
+  return bottom + Math.ceil(c.refusals.length / c.span) * STACK;
 }
 
 function exitOf(c: Column, arm: BranchDefinition): string {
@@ -445,7 +485,7 @@ export function threadFrame(
   });
   drawHops(t, cols);
   if (arms > 0) y = drawTable(t, cols, y, arms, branchMoments);
-  return t.f.build(X0 + cols.length * COL, y + 260);
+  return t.f.build(X0 + cols.reduce((n, c) => n + c.span, 0) * COL, y + 260);
 }
 
 function isHop(c: FlowDefinition['connections'][number]): boolean {
@@ -453,7 +493,7 @@ function isHop(c: FlowDefinition['connections'][number]): boolean {
   return hop && c.sourceNodeName !== undefined && c.targetNodeName !== undefined;
 }
 
-/** Pairs of consecutive entries in one stack: those hops are the stack's own connectors. */
+/** Pairs of consecutive entries in one stack or one arm: those hops are the stack's own connectors. */
 function stackPairs(cols: Column[]): Set<string> {
   const pairs = new Set<string>();
   for (const c of cols) {
@@ -461,6 +501,12 @@ function stackPairs(cols: Column[]): Set<string> {
       const next = c.system[i + 1];
       if (s.e && next?.e) pairs.add(`${c.id}|${s.e.nodeName}|${next.e.nodeName}`);
     });
+    for (const { arm } of c.arms) {
+      arm.entries.forEach((e, i) => {
+        const next = arm.entries[i + 1];
+        if (next) pairs.add(`${c.id}|${e.nodeName}|${next.nodeName}`);
+      });
+    }
   }
   return pairs;
 }

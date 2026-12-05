@@ -1,0 +1,31 @@
+flow "N1 - A claim is decided"
+  lane claims "Claims" [Core]
+
+  moment "N1.M1 · The claim is filed"
+    claims: FileClaim
+    claims: ClaimFiled
+    claims: AssessOnFiled
+      triggered-by ClaimFiled
+
+  moment "N1.M2 · The claim is decided" [branch]
+    when approved
+      claims: ApproveClaim
+      claims: ClaimApproved
+      claims: PayOnApproved
+        triggered-by ClaimApproved
+      claims: PayClaim
+        triggered-by PayOnApproved
+      claims: ClaimPaid
+    when rejected
+      claims: RejectClaim
+      claims: ClaimRejected
+      claims: CloseTheClaimOnceTheRejectionLetterHasBeenAcknowledgedByTheClaimant
+        triggered-by ClaimRejected
+      claims: CloseClaim [terminal]
+    when referred
+      claims: ReferClaim
+      claims: ClaimReferred
+
+  moment "N1.M3 · The claim is closed"
+    claims: CloseClaim
+    claims: ClaimClosed
